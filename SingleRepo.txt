@@ -1,0 +1,596 @@
+Project layout (single repo)
+user-management-dashboard/
+├─ backend/
+│  ├─ package.json
+│  ├─ .env.example
+│  ├─ src/
+│  │  ├─ app.js
+│  │  ├─ server.js
+│  │  ├─ config/
+│  │  │  └─ db.js
+│  │  ├─ models/
+│  │  │  └─ User.js
+│  │  ├─ controllers/
+│  │  │  └─ userController.js
+│  │  ├─ routes/
+│  │  │  └─ users.js
+│  │  └─ middlewares/
+│  │     ├─ errorHandler.js
+│  │     └─ validateRequest.js
+├─ frontend/
+│  ├─ package.json
+│  ├─ public/
+│  └─ src/
+│     ├─ index.js
+│     ├─ App.js
+│     ├─ api/
+│     │  └─ api.js
+│     ├─ pages/
+│     │  ├─ Dashboard.jsx
+│     │  ├─ UserForm.jsx
+│     │  └─ UserDetails.jsx
+│     └─ components/
+│        └─ NavBar.jsx
+├─ README.md
+
+Backend — Node / Express / Mongoose
+backend/package.json
+{
+  "name": "user-management-backend",
+  "version": "1.0.0",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.0",
+    "express": "^4.18.2",
+    "express-validator": "^6.14.3",
+    "mongoose": "^7.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^2.0.22"
+  }
+}
+
+backend/.env.example
+PORT=5000
+MONGO_URI=mongodb://localhost:27017/user_dashboard
+
+backend/src/config/db.js
+const mongoose = require('mongoose');
+
+const connectDB = async (mongoURI) => {
+  try {
+    await mongoose.connect(mongoURI, {
+      useNewUrlParser: true,
+      useUnifiedTopology: true
+    });
+    console.log('MongoDB connected');
+  } catch (err) {
+    console.error('MongoDB connection error:', err);
+    process.exit(1);
+  }
+};
+
+module.exports = connectDB;
+
+backend/src/models/User.js
+const mongoose = require('mongoose');
+
+const GeoSchema = new mongoose.Schema({
+  lat: { type: String, default: '' },
+  lng: { type: String, default: '' }
+}, { _id: false });
+
+const AddressSchema = new mongoose.Schema({
+  street: { type: String, default: '' },
+  city: { type: String, required: true },
+  zipcode: { type: String, default: '' },
+  geo: { type: GeoSchema, default: () => ({}) }
+}, { _id: false });
+
+const UserSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  email: { type: String, required: true, trim: true, unique: true },
+  phone: { type: String, default: '' },
+  company: { type: String, default: '' },
+  address: { type: AddressSchema, required: true }
+}, {
+  timestamps: true
+});
+
+module.exports = mongoose.model('User', UserSchema);
+
+backend/src/middlewares/validateRequest.js
+const { validationResult } = require('express-validator');
+
+const validateRequest = (req, res, next) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(422).json({ errors: errors.array() });
+  }
+  next();
+};
+
+module.exports = validateRequest;
+
+backend/src/middlewares/errorHandler.js
+const errorHandler = (err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(err.status || 500).json({ message: err.message || 'Server Error' });
+};
+
+module.exports = errorHandler;
+
+backend/src/controllers/userController.js
+const User = require('../models/User');
+
+// GET /api/users
+exports.getUsers = async (req, res, next) => {
+  try {
+    const users = await User.find().sort({ createdAt: -1 });
+    res.json(users);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// GET /api/users/:id
+exports.getUserById = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    res.json(user);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/users
+exports.createUser = async (req, res, next) => {
+  try {
+    const data = req.body;
+    const user = new User(data);
+    await user.save();
+    res.status(201).json(user);
+  } catch (err) {
+    // duplicate email handling
+    if (err.code === 11000) {
+      return res.status(409).json({ message: 'Email already exists' });
+    }
+    next(err);
+  }
+};
+
+// PUT /api/users/:id
+exports.updateUser = async (req, res, next) => {
+  try {
+    const updated = await User.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+    if (!updated) return res.status(404).json({ message: 'User not found' });
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// DELETE /api/users/:id
+exports.deleteUser = async (req, res, next) => {
+  try {
+    const removed = await User.findByIdAndDelete(req.params.id);
+    if (!removed) return res.status(404).json({ message: 'User not found' });
+    res.json({ message: 'User deleted' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+backend/src/routes/users.js
+const express = require('express');
+const { body } = require('express-validator');
+const validateRequest = require('../middlewares/validateRequest');
+const router = express.Router();
+const ctrl = require('../controllers/userController');
+
+const userValidators = [
+  body('name').notEmpty().withMessage('Name is required'),
+  body('email').isEmail().withMessage('Valid email is required'),
+  body('address.city').notEmpty().withMessage('City is required'),
+  // phone optional, zipcode optional
+];
+
+// routes
+router.get('/', ctrl.getUsers);
+router.get('/:id', ctrl.getUserById);
+router.post('/', userValidators, validateRequest, ctrl.createUser);
+router.put('/:id', userValidators, validateRequest, ctrl.updateUser);
+router.delete('/:id', ctrl.deleteUser);
+
+module.exports = router;
+
+backend/src/app.js
+const express = require('express');
+const cors = require('cors');
+const usersRoute = require('./routes/users');
+const errorHandler = require('./middlewares/errorHandler');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+app.use('/api/users', usersRoute);
+
+app.get('/', (req, res) => res.send('User Management API'));
+app.use(errorHandler);
+
+module.exports = app;
+
+backend/src/server.js
+require('dotenv').config();
+const app = require('./app');
+const connectDB = require('./config/db');
+
+const PORT = process.env.PORT || 5000;
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/user_dashboard';
+
+connectDB(MONGO_URI);
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
+Frontend — React + Axios + React Router
+frontend/package.json (partial)
+{
+  "name": "user-management-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "axios": "^1.4.0",
+    "react": "^18.0.0",
+    "react-dom": "^18.0.0",
+    "react-router-dom": "^6.12.0"
+  },
+  "scripts": {
+    "start": "react-scripts start"
+  }
+}
+
+frontend/src/api/api.js
+import axios from 'axios';
+
+const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
+
+const api = axios.create({
+  baseURL: API_BASE,
+  headers: {
+    'Content-Type': 'application/json'
+  }
+});
+
+export const getUsers = () => api.get('/users');
+export const getUser = (id) => api.get(`/users/${id}`);
+export const createUser = (data) => api.post('/users', data);
+export const updateUser = (id, data) => api.put(`/users/${id}`, data);
+export const deleteUser = (id) => api.delete(`/users/${id}`);
+export default api;
+
+frontend/src/index.js
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import App from './App';
+import './index.css';
+
+createRoot(document.getElementById('root')).render(
+  <BrowserRouter>
+    <App />
+  </BrowserRouter>
+);
+
+frontend/src/App.js
+import React from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
+import Dashboard from './pages/Dashboard';
+import UserForm from './pages/UserForm';
+import UserDetails from './pages/UserDetails';
+import NavBar from './components/NavBar';
+
+function App() {
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <NavBar />
+      <main className="p-4 max-w-4xl mx-auto">
+        <Routes>
+          <Route path="/" element={<Navigate to="/users" />} />
+          <Route path="/users" element={<Dashboard />} />
+          <Route path="/users/new" element={<UserForm />} />
+          <Route path="/users/:id/edit" element={<UserForm editMode />} />
+          <Route path="/users/:id" element={<UserDetails />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
+export default App;
+
+
+I used Tailwind class names in examples; you can swap with Bootstrap or plain CSS. If you want Tailwind setup notes I can add them.
+
+frontend/src/components/NavBar.jsx
+import React from 'react';
+import { Link } from 'react-router-dom';
+
+const NavBar = () => (
+  <nav className="bg-white shadow p-4">
+    <div className="max-w-4xl mx-auto flex justify-between">
+      <Link to="/users" className="font-bold">User Dashboard</Link>
+      <div>
+        <Link to="/users/new" className="px-3 py-1 border rounded">Add User</Link>
+      </div>
+    </div>
+  </nav>
+);
+
+export default NavBar;
+
+frontend/src/pages/Dashboard.jsx
+import React, { useEffect, useState } from 'react';
+import { getUsers, deleteUser } from '../api/api';
+import { useNavigate } from 'react-router-dom';
+
+const Dashboard = () => {
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
+
+  const fetchUsers = async () => {
+    try {
+      const res = await getUsers();
+      setUsers(res.data);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to fetch users');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { fetchUsers(); }, []);
+
+  const handleDelete = async (id) => {
+    if (!window.confirm('Delete this user?')) return;
+    try {
+      await deleteUser(id);
+      setUsers(prev => prev.filter(u => u._id !== id));
+    } catch (err) {
+      console.error(err);
+      alert('Failed to delete user');
+    }
+  };
+
+  if (loading) return <p>Loading...</p>;
+
+  return (
+    <div>
+      <h1 className="text-2xl mb-4">Users</h1>
+      {users.length === 0 ? <p>No users yet.</p> : (
+        <div className="space-y-2">
+          {users.map(user => (
+            <div key={user._id} className="bg-white p-3 rounded shadow flex justify-between items-center">
+              <div>
+                <div className="font-semibold">{user.name}</div>
+                <div className="text-sm">{user.email} • {user.company || '—'}</div>
+              </div>
+              <div className="space-x-2">
+                <button onClick={() => navigate(`/users/${user._id}`)} className="px-2 py-1 border rounded">View</button>
+                <button onClick={() => navigate(`/users/${user._id}/edit`)} className="px-2 py-1 border rounded">Edit</button>
+                <button onClick={() => handleDelete(user._id)} className="px-2 py-1 border rounded text-red-600">Delete</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default Dashboard;
+
+frontend/src/pages/UserForm.jsx
+import React, { useState, useEffect } from 'react';
+import { createUser, getUser, updateUser } from '../api/api';
+import { useNavigate, useParams } from 'react-router-dom';
+
+const emptyAddress = { street: '', city: '', zipcode: '', geo: { lat: '', lng: '' } };
+
+const UserForm = ({ editMode = false }) => {
+  const [form, setForm] = useState({
+    name: '', email: '', phone: '', company: '', address: emptyAddress
+  });
+  const [errors, setErrors] = useState({});
+  const navigate = useNavigate();
+  const { id } = useParams();
+
+  useEffect(() => {
+    if (editMode && id) {
+      (async () => {
+        try {
+          const res = await getUser(id);
+          setForm(res.data);
+        } catch (err) {
+          console.error(err);
+          alert('Failed to load user');
+        }
+      })();
+    }
+  }, [editMode, id]);
+
+  const validate = () => {
+    const e = {};
+    if (!form.name.trim()) e.name = 'Name required';
+    if (!form.email || !/^\S+@\S+\.\S+$/.test(form.email)) e.email = 'Valid email required';
+    if (!form.address?.city || !form.address.city.trim()) e.city = 'City required';
+    setErrors(e);
+    return Object.keys(e).length === 0;
+  };
+
+  const handleChange = (k) => (ev) => {
+    const value = ev.target.value;
+    if (k.startsWith('address.')) {
+      const key = k.split('.')[1];
+      if (key === 'lat' || key === 'lng') {
+        setForm(prev => ({ ...prev, address: { ...prev.address, geo: { ...prev.address.geo, [key]: value } } }));
+      } else {
+        setForm(prev => ({ ...prev, address: { ...prev.address, [key]: value } }));
+      }
+    } else {
+      setForm(prev => ({ ...prev, [k]: value }));
+    }
+  };
+
+  const onSubmit = async (ev) => {
+    ev.preventDefault();
+    if (!validate()) return;
+    try {
+      if (editMode) {
+        await updateUser(id, form);
+        alert('Updated');
+      } else {
+        await createUser(form);
+        alert('Created');
+      }
+      navigate('/users');
+    } catch (err) {
+      console.error(err);
+      if (err.response?.data?.message) alert(err.response.data.message);
+      else alert('Operation failed');
+    }
+  };
+
+  return (
+    <div className="max-w-xl mx-auto bg-white p-4 rounded shadow">
+      <h2 className="text-xl mb-4">{editMode ? 'Edit' : 'Create'} User</h2>
+      <form onSubmit={onSubmit} className="space-y-3">
+        <div>
+          <label className="block">Name *</label>
+          <input value={form.name} onChange={handleChange('name')} className="w-full border p-2 rounded" />
+          {errors.name && <div className="text-red-600 text-sm">{errors.name}</div>}
+        </div>
+
+        <div>
+          <label className="block">Email *</label>
+          <input value={form.email} onChange={handleChange('email')} className="w-full border p-2 rounded" />
+          {errors.email && <div className="text-red-600 text-sm">{errors.email}</div>}
+        </div>
+
+        <div>
+          <label className="block">Phone</label>
+          <input value={form.phone} onChange={handleChange('phone')} className="w-full border p-2 rounded" />
+        </div>
+
+        <div>
+          <label className="block">Company</label>
+          <input value={form.company} onChange={handleChange('company')} className="w-full border p-2 rounded" />
+        </div>
+
+        <fieldset className="border p-2 rounded">
+          <legend className="px-2">Address</legend>
+          <div>
+            <label>Street</label>
+            <input value={form.address.street} onChange={handleChange('address.street')} className="w-full border p-2 rounded" />
+          </div>
+
+          <div>
+            <label>City *</label>
+            <input value={form.address.city} onChange={handleChange('address.city')} className="w-full border p-2 rounded" />
+            {errors.city && <div className="text-red-600 text-sm">{errors.city}</div>}
+          </div>
+
+          <div>
+            <label>Zipcode</label>
+            <input value={form.address.zipcode} onChange={handleChange('address.zipcode')} className="w-full border p-2 rounded" />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label>Lat</label>
+              <input value={form.address.geo?.lat} onChange={handleChange('address.lat')} className="w-full border p-2 rounded" />
+            </div>
+            <div>
+              <label>Lng</label>
+              <input value={form.address.geo?.lng} onChange={handleChange('address.lng')} className="w-full border p-2 rounded" />
+            </div>
+          </div>
+        </fieldset>
+
+        <div className="flex space-x-2">
+          <button type="submit" className="px-4 py-2 border rounded bg-blue-600 text-white">{editMode ? 'Update' : 'Create'}</button>
+          <button type="button" onClick={() => navigate('/users')} className="px-4 py-2 border rounded">Cancel</button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export default UserForm;
+
+frontend/src/pages/UserDetails.jsx
+import React, { useEffect, useState } from 'react';
+import { getUser } from '../api/api';
+import { useParams, useNavigate } from 'react-router-dom';
+
+const UserDetails = () => {
+  const { id } = useParams();
+  const [user, setUser] = useState(null);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getUser(id);
+        setUser(res.data);
+      } catch (err) {
+        console.error(err);
+        alert('Failed to load user');
+        navigate('/users');
+      }
+    })();
+  }, [id, navigate]);
+
+  if (!user) return <p>Loading...</p>;
+
+  return (
+    <div className="bg-white p-4 rounded shadow max-w-xl mx-auto">
+      <h2 className="text-xl mb-2">{user.name}</h2>
+      <p><strong>Email:</strong> {user.email}</p>
+      <p><strong>Phone:</strong> {user.phone || '—'}</p>
+      <p><strong>Company:</strong> {user.company || '—'}</p>
+      <div className="mt-2">
+        <h3 className="font-semibold">Address</h3>
+        <p>{user.address?.street}</p>
+        <p>{user.address?.city} - {user.address?.zipcode}</p>
+        <p>Lat: {user.address?.geo?.lat} Lng: {user.address?.geo?.lng}</p>
+      </div>
+      <div className="mt-4">
+        <button onClick={() => navigate(`/users/${id}/edit`)} className="px-3 py-1 border rounded mr-2">Edit</button>
+        <button onClick={() => navigate('/users')} className="px-3 py-1 border rounded">Back</button>
+      </div>
+    </div>
+  );
+};
+
+export default UserDetails;
+
+Client-side & Server-side validation summary
+
+Client-side: Basic required checks (name, email format, city) before submit; shows inline error messages.
+
+Server-side: express-validator ensures name, email, and address.city exist and email is valid; unique email handled by DB (duplicate returns 409).
+
+Error handling
+
